@@ -119,6 +119,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             g_waitingForKey = true;
             SetWindowTextW(g_keyButton, L"Press key...");
             SetForegroundWindow(hwnd);
+            SetFocus(hwnd); // Ensure the main window receives WM_KEYDOWN while rebinding.
             return 0;
         case 1003:
             g_enabled = !g_enabled.load();
@@ -130,7 +131,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_KEYDOWN:
         if (g_waitingForKey) {
             int key = static_cast<int>(wParam);
-            if (key != VK_ESCAPE && key != VK_RETURN && key != VK_TAB) {
+            if (key != VK_ESCAPE && key != VK_RETURN && key != VK_TAB && key != 'K') {
                 g_actionKey = key;
                 SaveConfig();
             }
