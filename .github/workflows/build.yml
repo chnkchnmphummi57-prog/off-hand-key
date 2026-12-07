@@ -1,0 +1,26 @@
+
+name: Build Windows DLL
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S . -B build -A x64
+
+      - name: Build Release DLL
+        run: cmake --build build --config Release --parallel
+
+      - name: Upload DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: BedrockOffhandKeybind-V2-Release
+          path: build/Release/BedrockOffhandKeybind.dll
