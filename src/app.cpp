@@ -1,5 +1,6 @@
 #include "app.h"
 #include <atomic>
+#include <cstdlib>
 #include <string>
 #include <windows.h>
 
@@ -10,10 +11,12 @@ constexpr wchar_t kWindowTitle[] = L"Offhand Keybind V2";
 std::atomic<bool> g_running{true};
 std::atomic<bool> g_enabled{true};
 std::atomic<int> g_actionKey{'F'};
+std::atomic<int> g_delayMs{30};
 std::atomic<bool> g_menuVisible{false};
 HWND g_window = nullptr;
 HWND g_status = nullptr;
 HWND g_keyButton = nullptr;
+HWND g_delayEdit = nullptr;
 bool g_waitingForKey = false;
 wchar_t g_configPath[MAX_PATH]{};
 
@@ -39,12 +42,19 @@ void SaveConfig() {
     WritePrivateProfileStringW(L"Settings", L"ActionKey", value, g_configPath);
     WritePrivateProfileStringW(L"Settings", L"Enabled",
         g_enabled.load() ? L"1" : L"0", g_configPath);
+    wchar_t delayValue[16]{};
+    swprintf_s(delayValue, L"%d", g_delayMs.load());
+    WritePrivateProfileStringW(L"Settings", L"DelayMs", delayValue, g_configPath);
 }
 
 void LoadConfig() {
     BuildConfigPath();
     g_actionKey = GetPrivateProfileIntW(L"Settings", L"ActionKey", 'F', g_configPath);
     g_enabled = GetPrivateProfileIntW(L"Settings", L"Enabled", 1, g_configPath) != 0;
+    int delay = GetPrivateProfileIntW(L"Settings", L"DelayMs", 30, g_configPath);
+    if (delay < 0) delay = 0;
+    if (delay > 250) delay = 250;
+    g_delayMs = delay;
 }
 
 void UpdateLabels() {
@@ -55,36 +65,40 @@ void UpdateLabels() {
     GetKeyNameTextW(keyInfo, keyName, 64);
     SetWindowTextW(g_keyButton, keyName);
     SetWindowTextW(g_status, g_enabled.load() ? L"Status: ENABLED" : L"Status: DISABLED");
+    if (g_delayEdit) {
+        wchar_t delayText[16]{};
+        swprintf_s(delayText, L"%d", g_delayMs.load());
+        SetWindowTextW(g_delayEdit, delayText);
+    }
 }
 
 void SendShiftLeftClick() {
-    // Preserve the user's existing Shift state instead of releasing a physically-held Shift.
+    // Keep Shift held while waiting, then perform the click, then release Shift.
     const bool shiftAlreadyDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-    INPUT inputs[3]{};
-    UINT count = 0;
 
     if (!shiftAlreadyDown) {
-        inputs[count].type = INPUT_KEYBOARD;
-        inputs[count].ki.wVk = VK_SHIFT;
-        ++count;
+        INPUT shiftDown{};
+        shiftDown.type = INPUT_KEYBOARD;
+        shiftDown.ki.wVk = VK_SHIFT;
+        SendInput(1, &shiftDown, sizeof(INPUT));
     }
 
-    inputs[count].type = INPUT_MOUSE;
-    inputs[count].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    ++count;
+    const int delay = g_delayMs.load();
+    if (delay > 0) Sleep(static_cast<DWORD>(delay));
 
-    inputs[count].type = INPUT_MOUSE;
-    inputs[count].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    ++count;
-
-    SendInput(count, inputs, sizeof(INPUT));
+    INPUT click[2]{};
+    click[0].type = INPUT_MOUSE;
+    click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    click[1].type = INPUT_MOUSE;
+    click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    SendInput(2, click, sizeof(INPUT));
 
     if (!shiftAlreadyDown) {
-        INPUT release{};
-        release.type = INPUT_KEYBOARD;
-        release.ki.wVk = VK_SHIFT;
-        release.ki.dwFlags = KEYEVENTF_KEYUP;
-        SendInput(1, &release, sizeof(INPUT));
+        INPUT shiftUp{};
+        shiftUp.type = INPUT_KEYBOARD;
+        shiftUp.ki.wVk = VK_SHIFT;
+        shiftUp.ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(1, &shiftUp, sizeof(INPUT));
     }
 }
 
@@ -106,10 +120,18 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         CreateWindowW(L"BUTTON", L"Enable / Disable",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 18, 122, 130, 30,
             hwnd, reinterpret_cast<HMENU>(1003), nullptr, nullptr);
+        CreateWindowW(L"STATIC", L"Shift-to-click delay (0-250 ms):",
+            WS_CHILD | WS_VISIBLE, 18, 166, 190, 22, hwnd, nullptr, nullptr, nullptr);
+        g_delayEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"30",
+            WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_AUTOHSCROLL,
+            210, 162, 55, 26, hwnd, reinterpret_cast<HMENU>(1005), nullptr, nullptr);
+        CreateWindowW(L"BUTTON", L"Apply",
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 18, 198, 75, 28,
+            hwnd, reinterpret_cast<HMENU>(1004), nullptr, nullptr);
         CreateWindowW(L"STATIC", L"Action: Shift + Left Click (cursor position)",
-            WS_CHILD | WS_VISIBLE, 18, 166, 280, 22, hwnd, nullptr, nullptr, nullptr);
+            WS_CHILD | WS_VISIBLE, 18, 236, 280, 22, hwnd, nullptr, nullptr, nullptr);
         CreateWindowW(L"STATIC", L"Press K to hide/show this window",
-            WS_CHILD | WS_VISIBLE, 18, 192, 260, 22, hwnd, nullptr, nullptr, nullptr);
+            WS_CHILD | WS_VISIBLE, 18, 260, 260, 22, hwnd, nullptr, nullptr, nullptr);
         UpdateLabels();
         return 0;
     }
@@ -119,19 +141,29 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             g_waitingForKey = true;
             SetWindowTextW(g_keyButton, L"Press key...");
             SetForegroundWindow(hwnd);
-            SetFocus(hwnd); // Ensure the main window receives WM_KEYDOWN while rebinding.
             return 0;
         case 1003:
             g_enabled = !g_enabled.load();
             SaveConfig();
             UpdateLabels();
             return 0;
+        case 1004: {
+            wchar_t text[16]{};
+            GetWindowTextW(g_delayEdit, text, 16);
+            long value = wcstol(text, nullptr, 10);
+            if (value < 0) value = 0;
+            if (value > 250) value = 250;
+            g_delayMs = static_cast<int>(value);
+            SaveConfig();
+            UpdateLabels();
+            return 0;
+        }
         }
         break;
     case WM_KEYDOWN:
         if (g_waitingForKey) {
             int key = static_cast<int>(wParam);
-            if (key != VK_ESCAPE && key != VK_RETURN && key != VK_TAB && key != 'K') {
+            if (key != VK_ESCAPE && key != VK_RETURN && key != VK_TAB) {
                 g_actionKey = key;
                 SaveConfig();
             }
@@ -181,7 +213,7 @@ DWORD WINAPI AppThread(void* module) {
     g_window = CreateWindowExW(
         WS_EX_TOOLWINDOW, kClassName, kWindowTitle,
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        CW_USEDEFAULT, CW_USEDEFAULT, 320, 270,
+        CW_USEDEFAULT, CW_USEDEFAULT, 320, 330,
         nullptr, nullptr, wc.hInstance, nullptr);
 
     if (!g_window) return 1;
